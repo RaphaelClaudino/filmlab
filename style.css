@@ -12,8 +12,6 @@
   --shadow: rgba(0, 0, 0, 0.28);
   --radius: 12px;
   box-sizing: border-box;
-  padding-top: env(safe-area-inset-top, 0px);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
 
   --font-lable-films: "League Spartan", sans-serif;
 }
@@ -48,6 +46,9 @@ body {
   height: 100vh;
   height: 100dvh;
   min-height: 0;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  box-sizing: border-box;
 }
 
 button,
@@ -81,7 +82,7 @@ canvas#c {
   #app {
     height: 100vh;
     height: 100dvh;
-    min-height: -webkit-fill-available;
+    min-height: 0;
   }
 }
 
@@ -545,7 +546,9 @@ canvas#c {
 #panel {
   flex: 0 0 auto;
   max-height: 43dvh;
-  overflow: hidden;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
   background: #111;
   border-top: 1px solid rgba(255, 255, 255, 0.13);
   box-shadow: none;
