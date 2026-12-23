@@ -46,8 +46,6 @@ body {
   height: 100vh;
   height: 100dvh;
   min-height: 0;
-  padding-top: env(safe-area-inset-top, 0px);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
   box-sizing: border-box;
 }
 
@@ -860,6 +858,28 @@ canvas#c {
   box-shadow: none;
 }
 
+/* Keep browser chrome and standalone mode separate. Standalone iOS does not
+   have a bottom address bar, so reserve safe area only around app surfaces
+   that need to avoid the home indicator. */
+@media (display-mode: standalone) {
+  #app {
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  header {
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
+  }
+
+  #panel {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  #toast {
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 150px);
+  }
+}
+
 @media (max-width: 430px) {
   header {
     gap: 8px;
@@ -977,4 +997,14 @@ canvas#c {
 
 .hsl-heading {
   margin-bottom: 6px;
+}
+
+/* Reserve safe areas on the surfaces that need them instead of on the entire
+   app height, so Safari standalone mode does not lose viewport space. */
+header {
+  padding-top: calc(8px + env(safe-area-inset-top, 0px));
+}
+
+html.standalone #panel {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
