@@ -74,7 +74,13 @@ let U = {},
   thumbnailNoise = null,
   raf = 0,
   interactiveEdit = false,
-  interactionTimer = 0;
+  interactionTimer = 0,
+  masks = [],
+  activeMaskIndex = -1,
+  activeMaskType = "radial",
+  activeMaskCategory = "light",
+  drawingMask = false,
+  maskStart = null;
 const resetU = () => ADJ.forEach((a) => (U[a[0]] = a[4]));
 resetU();
 const resetHSL = () => {
@@ -286,7 +292,7 @@ function tint(h) {
   hsl2rgb(h, 1, 0.5);
   return [rr - 0.5, rg - 0.5, rb - 0.5];
 }
-function proc(src, dst, w, h, F, u, noise) {
+function proc(src, dst, w, h, F, u, noise, masksToApply = []) {
   const P = prep(F),
     s = P.s,
     d = src.data,
@@ -542,6 +548,174 @@ function proc(src, dst, w, h, F, u, noise) {
       }
     }
   }
+  applyMasks(dst, w, h, masksToApply);
+}
+
+function applyMasks(output, w, h, maskList) {
+  if (!maskList.length) return;
+  const data = output.data;
+  const original = new Uint8ClampedArray(data);
+  const paramKeys = [
+    "exposure", "contrast", "highlights", "shadows", "whites", "blacks",
+    "toneCurve", "temperature", "tint", "saturation", "vibrance", "hue",
+    "colorizeHue", "colorizeAmount", "texture", "clarity", "dehaze", "grain",
+    "blur", "sharpness", "luminanceNoise", "colorNoise", "lensVignette",
+    "chromaticAberration",
+  ];
+  for (let i = 0, p = 0; i < w * h; i++, p += 4) {
+    const nx = (i % w) / w;
+    const ny = ((i / w) | 0) / h;
+    let totalWeight = 0;
+    const params = Object.fromEntries(paramKeys.map((key) => [key, 0]));
+    for (const mask of maskList) {
+      let maskWeight = 0;
+      if (mask.type === "linear") {
+        const dx = mask.x2 - mask.x1;
+        const dy = mask.y2 - mask.y1;
+        const len2 = dx * dx + dy * dy;
+        if (len2 > 0.0001) {
+          const t = clamp(((nx - mask.x1) * dx + (ny - mask.y1) * dy) / len2);
+          maskWeight = t * t * (3 - 2 * t);
+        }
+      } else {
+        const rx = Math.max(mask.rx, 0.001);
+        const ry = Math.max(mask.ry, 0.001);
+        const distance = Math.sqrt(((nx - mask.cx) / rx) ** 2 + ((ny - mask.cy) / ry) ** 2);
+        const feather = clamp(mask.feather ?? 0.35);
+        const inner = 1 - feather;
+        if (distance <= inner) maskWeight = 1;
+        else if (distance < 1) maskWeight = clamp((1 - distance) / feather);
+      }
+      if (maskWeight <= 0) continue;
+      totalWeight += maskWeight;
+      paramKeys.forEach((key) => { params[key] += (mask[key] || 0) * maskWeight; });
+    }
+    if (totalWeight <= 0) continue;
+    paramKeys.forEach((key) => { params[key] = (params[key] / totalWeight) * 0.5; });
+    const weight = Math.min(1, totalWeight);
+    let r = original[p] / 255;
+    let g = original[p + 1] / 255;
+    let b = original[p + 2] / 255;
+    let l = 0.299 * r + 0.587 * g + 0.114 * b;
+
+    r += params.exposure / 100 * 0.8;
+    g += params.exposure / 100 * 0.8;
+    b += params.exposure / 100 * 0.8;
+    r += params.temperature / 500;
+    b -= params.temperature / 500;
+    g -= params.tint / 500;
+    r += params.tint / 1000;
+    b += params.tint / 1000;
+
+    const tonal =
+      params.highlights * Math.exp(-(((1 - l) / 0.32) ** 2)) +
+      params.shadows * Math.exp(-((l / 0.32) ** 2)) +
+      params.whites * Math.exp(-(((1 - l) / 0.13) ** 2)) +
+      params.blacks * Math.exp(-((l / 0.13) ** 2));
+    r += tonal / 400;
+    g += tonal / 400;
+    b += tonal / 400;
+    r = (r - 0.5) * (1 + params.contrast / 100) + 0.5;
+    g = (g - 0.5) * (1 + params.contrast / 100) + 0.5;
+    b = (b - 0.5) * (1 + params.contrast / 100) + 0.5;
+
+    l = 0.299 * r + 0.587 * g + 0.114 * b;
+    r += params.toneCurve / 400 * (0.5 - Math.abs(l - 0.5));
+    g += params.toneCurve / 400 * (0.5 - Math.abs(l - 0.5));
+    b += params.toneCurve / 400 * (0.5 - Math.abs(l - 0.5));
+
+    if (params.hue || params.saturation || params.vibrance) {
+      rgb2hsl(r, g, b);
+      let hue = oh + params.hue;
+      const vibranceFactor = 1 + params.vibrance / 100 * (1 - os);
+      const saturated = clamp(os * (1 + params.saturation / 100) * vibranceFactor);
+      hsl2rgb(hue, saturated, ol);
+      r = rr;
+      g = rg;
+      b = rb;
+    }
+
+    if (params.colorizeAmount) {
+      const amount = params.colorizeAmount / 100;
+      const [cr, cg, cb] = tint(params.colorizeHue);
+      r = r * (1 - amount) + (r * 0.5 + cr * 0.5) * amount;
+      g = g * (1 - amount) + (g * 0.5 + cg * 0.5) * amount;
+      b = b * (1 - amount) + (b * 0.5 + cb * 0.5) * amount;
+    }
+
+    l = 0.299 * r + 0.587 * g + 0.114 * b;
+    const dehaze = params.dehaze / 100;
+    r += (r - 0.5) * dehaze * 0.35;
+    g += (g - 0.5) * dehaze * 0.35;
+    b += (b - 0.5) * dehaze * 0.35;
+
+    const needsNeighborhood =
+      params.texture ||
+      params.clarity ||
+      params.blur ||
+      params.sharpness ||
+      params.luminanceNoise ||
+      params.colorNoise;
+    let avgR = r,
+      avgG = g,
+      avgB = b;
+    if (needsNeighborhood) {
+      const x = i % w;
+      const y = (i / w) | 0;
+      let sumR = 0, sumG = 0, sumB = 0, count = 0;
+      for (let yy = Math.max(0, y - 1); yy <= Math.min(h - 1, y + 1); yy++) {
+        for (let xx = Math.max(0, x - 1); xx <= Math.min(w - 1, x + 1); xx++) {
+          const q = (yy * w + xx) * 4;
+          sumR += original[q];
+          sumG += original[q + 1];
+          sumB += original[q + 2];
+          count++;
+        }
+      }
+      avgR = sumR / (count * 255);
+      avgG = sumG / (count * 255);
+      avgB = sumB / (count * 255);
+    }
+    const texture = (params.texture + params.clarity) / 100;
+    r += (r - avgR) * texture * 0.35;
+    g += (g - avgG) * texture * 0.35;
+    b += (b - avgB) * texture * 0.35;
+    const localBlur = params.blur / 100;
+    r = r * (1 - localBlur) + avgR * localBlur;
+    g = g * (1 - localBlur) + avgG * localBlur;
+    b = b * (1 - localBlur) + avgB * localBlur;
+    const sharpen = params.sharpness / 100;
+    r += (r - avgR) * sharpen * 0.8;
+    g += (g - avgG) * sharpen * 0.8;
+    b += (b - avgB) * sharpen * 0.8;
+    const noiseReduction = params.luminanceNoise / 100;
+    r += (avgR - r) * noiseReduction * 0.25;
+    g += (avgG - g) * noiseReduction * 0.25;
+    b += (avgB - b) * noiseReduction * 0.25;
+    const chromaNoise = params.colorNoise / 100;
+    const lr = 0.299 * r + 0.587 * g + 0.114 * b;
+    r += ((avgR - lr) - (r - lr)) * chromaNoise * 0.25;
+    g += ((avgG - lr) - (g - lr)) * chromaNoise * 0.25;
+    b += ((avgB - lr) - (b - lr)) * chromaNoise * 0.25;
+    const grain = params.grain / 100;
+    if (grain) {
+      const noiseValue = (((i * 9301 + 49297) % 233280) / 233280 - 0.5) * grain * 0.12;
+      r += noiseValue;
+      g += noiseValue;
+      b += noiseValue;
+    }
+    const centerDistance = Math.sqrt((nx - 0.5) ** 2 + (ny - 0.5) ** 2);
+    r *= 1 - params.lensVignette / 100 * centerDistance * 0.25;
+    g *= 1 - params.lensVignette / 100 * centerDistance * 0.25;
+    b *= 1 - params.lensVignette / 100 * centerDistance * 0.25;
+    const fringe = params.chromaticAberration / 100 * centerDistance * 0.008;
+    r += fringe;
+    b -= fringe;
+
+    data[p] = (original[p] * (1 - weight) + clamp(r) * 255 * weight);
+    data[p + 1] = (original[p + 1] * (1 - weight) + clamp(g) * 255 * weight);
+    data[p + 2] = (original[p + 2] * (1 - weight) + clamp(b) * 255 * weight);
+  }
 }
 const mkNoise = (n) => {
   const a = new Float32Array(n);
@@ -702,7 +876,7 @@ function setSource(img) {
     out: new ImageData(p.width, p.height),
     noise: mkNoise(p.width * p.height),
   };
-  const quick = scaled(p, 360);
+  const quick = scaled(p, 260);
   fastPreview = {
     w: quick.width,
     h: quick.height,
@@ -764,6 +938,7 @@ function render() {
       cur(),
       U,
       preview.noise,
+      masks,
     );
     if (preview === prev) {
       ctx.putImageData(prev.out, 0, 0);
@@ -777,6 +952,7 @@ function render() {
         cv.height,
       );
     }
+    if (!$("#masks-view").hidden) drawMaskOverlay();
   });
 }
 function beginInteractiveEdit() {
@@ -960,6 +1136,254 @@ const setSlider = (container, label, min, max, value, onChange) => {
   setRangeFill(input);
   return input;
 };
+
+const getActiveMask = () =>
+  activeMaskIndex >= 0 ? masks[activeMaskIndex] || null : null;
+
+const buildMaskControls = () => {
+  const container = $("#mask-controls");
+  const list = $("#mask-list");
+  container.innerHTML = "";
+  list.innerHTML = "";
+  masks.forEach((mask, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = index === activeMaskIndex ? "on" : "";
+    button.textContent = `${mask.type === "radial" ? "Radial" : "Linear"} ${index + 1}`;
+    button.onclick = () => {
+      activeMaskIndex = index;
+      buildMaskControls();
+      drawMaskOverlay();
+    };
+    list.appendChild(button);
+  });
+  const mask = getActiveMask();
+  $("#delete-mask").disabled = !mask;
+  if (!mask) {
+    container.textContent = "Draw a mask on the image to add adjustments.";
+    return;
+  }
+  const categories = {
+    light: [
+      ["exposure", "Exposure", -100, 100],
+      ["contrast", "Contrast", -100, 100],
+      ["highlights", "Highlights", -100, 100],
+      ["shadows", "Shadows", -100, 100],
+      ["whites", "Whites", -100, 100],
+      ["blacks", "Blacks", -100, 100],
+      ["toneCurve", "Tone curve", -100, 100],
+    ],
+    color: [
+      ["temperature", "Temperature", -100, 100],
+      ["tint", "Tint", -100, 100],
+      ["saturation", "Saturation", -100, 100],
+      ["vibrance", "Vibrance", -100, 100],
+      ["hue", "Hue", -180, 180],
+      ["colorizeHue", "Color tint hue", -180, 180],
+      ["colorizeAmount", "Colorization", 0, 100],
+    ],
+    effects: [
+      ["texture", "Texture", -100, 100],
+      ["clarity", "Clarity", -100, 100],
+      ["dehaze", "Dehaze", -100, 100],
+      ["grain", "Grain", 0, 100],
+      ["blur", "Local blur", 0, 100],
+    ],
+    detail: [
+      ["sharpness", "Sharpness", -100, 100],
+      ["luminanceNoise", "Luminance noise reduction", 0, 100],
+      ["colorNoise", "Color noise reduction", 0, 100],
+    ],
+    optics: [
+      ["lensVignette", "Lens vignette", -100, 100],
+      ["chromaticAberration", "Chromatic aberration correction", -100, 100],
+    ],
+  };
+
+  const tabs = document.createElement("nav");
+  tabs.className = "mask-category-tabs";
+  tabs.setAttribute("aria-label", "Mask adjustment categories");
+  const panels = document.createElement("div");
+  panels.className = "mask-category-panels";
+
+  Object.entries(categories).forEach(([category, controls]) => {
+    const tab = document.createElement("button");
+    tab.type = "button";
+    tab.textContent = category[0].toUpperCase() + category.slice(1);
+    tab.className = category === activeMaskCategory ? "on" : "";
+    const panel = document.createElement("div");
+    panel.className = "mask-category-panel";
+    panel.hidden = category !== activeMaskCategory;
+
+    tab.onclick = () => {
+      activeMaskCategory = category;
+      tabs.querySelectorAll("button").forEach((item) =>
+        item.classList.toggle("on", item === tab),
+      );
+      panels.querySelectorAll(".mask-category-panel").forEach((item) =>
+        item.hidden = item !== panel,
+      );
+    };
+
+    controls.forEach(([key, label, min, max]) => {
+      setSlider(panel, label, min, max, mask[key] || 0, (value) => {
+        mask[key] = value;
+        render();
+      });
+    });
+    tabs.appendChild(tab);
+    panels.appendChild(panel);
+  });
+  container.append(tabs, panels);
+};
+
+function drawMaskOverlay() {
+  const overlay = $("#mask-overlay");
+  if (!cv || !cv.style.display || cv.style.display === "none") return;
+  const stageRect = $("#stage").getBoundingClientRect();
+  const imageRect = cv.getBoundingClientRect();
+  overlay.style.display = $("#masks-view").hidden ? "none" : "block";
+  overlay.style.left = `${imageRect.left - stageRect.left}px`;
+  overlay.style.top = `${imageRect.top - stageRect.top}px`;
+  overlay.style.width = `${imageRect.width}px`;
+  overlay.style.height = `${imageRect.height}px`;
+  overlay.width = Math.max(1, Math.round(imageRect.width));
+  overlay.height = Math.max(1, Math.round(imageRect.height));
+  const context = overlay.getContext("2d");
+  context.clearRect(0, 0, overlay.width, overlay.height);
+  context.strokeStyle = "rgba(255,255,255,.9)";
+  context.fillStyle = "rgba(255,255,255,.08)";
+  context.lineWidth = 1.5;
+  context.setLineDash([5, 4]);
+  for (const mask of masks) {
+    if (mask.type === "linear") {
+      context.beginPath();
+      context.moveTo(mask.x1 * overlay.width, mask.y1 * overlay.height);
+      context.lineTo(mask.x2 * overlay.width, mask.y2 * overlay.height);
+      context.stroke();
+      continue;
+    }
+    context.beginPath();
+    context.ellipse(
+      mask.cx * overlay.width,
+      mask.cy * overlay.height,
+      mask.rx * overlay.width,
+      mask.ry * overlay.height,
+      0,
+      0,
+      Math.PI * 2,
+    );
+    context.fill();
+    context.stroke();
+  }
+  context.setLineDash([]);
+}
+
+document.querySelectorAll("[data-mask-type]").forEach((button) => {
+  button.onclick = () => {
+    activeMaskType = button.dataset.maskType;
+    document.querySelectorAll("[data-mask-type]").forEach((tab) =>
+      tab.classList.toggle("on", tab === button),
+    );
+  };
+});
+
+$("#clear-masks").onclick = () => {
+  masks = [];
+  activeMaskIndex = -1;
+  buildMaskControls();
+  drawMaskOverlay();
+  render();
+};
+
+$("#delete-mask").onclick = () => {
+  if (activeMaskIndex < 0) return;
+  masks.splice(activeMaskIndex, 1);
+  activeMaskIndex = masks.length ? Math.min(activeMaskIndex, masks.length - 1) : -1;
+  buildMaskControls();
+  drawMaskOverlay();
+  render();
+};
+
+const maskPoint = (event) => {
+  const rect = cv.getBoundingClientRect();
+  return {
+    x: clamp((event.clientX - rect.left) / rect.width),
+    y: clamp((event.clientY - rect.top) / rect.height),
+  };
+};
+
+cv.addEventListener("pointerdown", (event) => {
+  if ($("#masks-view").hidden || cv.style.display === "none") return;
+  beginInteractiveEdit();
+  drawingMask = true;
+  maskStart = maskPoint(event);
+  const mask = {
+    type: activeMaskType,
+    exposure: 0,
+    contrast: 0,
+    highlights: 0,
+    shadows: 0,
+    whites: 0,
+    blacks: 0,
+    toneCurve: 0,
+    temperature: 0,
+    tint: 0,
+    saturation: 0,
+    vibrance: 0,
+    hue: 0,
+    colorizeHue: 0,
+    colorizeAmount: 0,
+    texture: 0,
+    clarity: 0,
+    dehaze: 0,
+    grain: 0,
+    blur: 0,
+    sharpness: 0,
+    luminanceNoise: 0,
+    colorNoise: 0,
+    lensVignette: 0,
+    chromaticAberration: 0,
+  };
+  if (activeMaskType === "radial") {
+    Object.assign(mask, { cx: maskStart.x, cy: maskStart.y, rx: 0.01, ry: 0.01, feather: 0.35 });
+  } else {
+    Object.assign(mask, { x1: maskStart.x, y1: maskStart.y, x2: maskStart.x, y2: maskStart.y });
+  }
+  masks.push(mask);
+  activeMaskIndex = masks.length - 1;
+  cv.setPointerCapture?.(event.pointerId);
+  drawMaskOverlay();
+});
+
+cv.addEventListener("pointermove", (event) => {
+  if (!drawingMask) return;
+  const point = maskPoint(event);
+  const mask = masks[masks.length - 1];
+  if (!mask) return;
+  if (activeMaskType === "radial") {
+    mask.cx = (maskStart.x + point.x) / 2;
+    mask.cy = (maskStart.y + point.y) / 2;
+    mask.rx = Math.max(0.01, Math.abs(point.x - maskStart.x) / 2);
+    mask.ry = Math.max(0.01, Math.abs(point.y - maskStart.y) / 2);
+  } else {
+    mask.x2 = point.x;
+    mask.y2 = point.y;
+  }
+  drawMaskOverlay();
+  render();
+});
+
+const finishMaskDrawing = () => {
+  if (!drawingMask) return;
+  drawingMask = false;
+  maskStart = null;
+  buildMaskControls();
+  finishInteractiveEdit();
+};
+cv.addEventListener("pointerup", finishMaskDrawing);
+cv.addEventListener("pointercancel", finishMaskDrawing);
+
 const categoryContainers = {
   LIGHT: $("#light-controls"),
   COLOR: $("#color-controls"),
@@ -1081,12 +1505,19 @@ $("#reset-edit").onclick = () => {
 };
 document.querySelectorAll(".workspace-tabs [data-view]").forEach((button) => {
   button.onclick = () => {
-    const isLooks = button.dataset.view === "looks";
+    const view = button.dataset.view;
     document.querySelectorAll(".workspace-tabs [data-view]").forEach((tab) =>
       tab.classList.toggle("on", tab === button),
     );
-    $("#looks-view").hidden = !isLooks;
-    $("#edit-view").hidden = isLooks;
+    $("#looks-view").hidden = view !== "looks";
+    $("#edit-view").hidden = view !== "edit";
+    $("#masks-view").hidden = view !== "masks";
+    if (view === "masks") {
+      buildMaskControls();
+      requestAnimationFrame(drawMaskOverlay);
+    } else {
+      $("#mask-overlay").style.display = "none";
+    }
   };
 });
 document.querySelectorAll("#edit-categories [data-category]").forEach((button) => {
@@ -1121,7 +1552,7 @@ $("#save").onclick = async () => {
     h = full.height,
     src = full.getContext("2d").getImageData(0, 0, w, h),
     out = new ImageData(w, h);
-  proc(src, out, w, h, cur(), U, mkNoise(w * h));
+  proc(src, out, w, h, cur(), U, mkNoise(w * h), masks);
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
@@ -1152,21 +1583,16 @@ $("#save").onclick = async () => {
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, "-") +
         ".jpg";
-      let dl = null;
-      try {
-        dl = window.claude ? await window.claude.use("downloads") : null;
-      } catch (e) { }
-      if (dl) {
-        try {
-          await dl.save({ filename: name, data: blob });
-          toast("Saved to your phone’s Downloads");
-          return;
-        } catch (e) {
-          if (e && e.code === "declined") return;
-        }
-      }
-      $("#oi").src = URL.createObjectURL(blob);
-      $("#ov").style.display = "flex";
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast("Image download started");
     },
     "image/jpeg",
     exportQuality,

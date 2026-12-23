@@ -36,6 +36,7 @@
     </header>
     <div id="stage">
       <canvas id="c"></canvas>
+      <canvas id="mask-overlay" aria-hidden="true"></canvas>
       <div id="empty">
         <div class="empty-mark">F</div>
         <div>Make the moment yours.</div>
@@ -49,6 +50,7 @@
       <nav class="workspace-tabs" aria-label="Editing tools">
         <button class="on" data-view="looks">Looks</button>
         <button data-view="edit">Edit</button>
+        <button data-view="masks">Masks</button>
       </nav>
       <section id="looks-view" class="workspace">
         <div class="section-heading">
@@ -112,6 +114,24 @@
             <div id="detail-controls"></div>
           </section>
         </div>
+      </section>
+      <section id="masks-view" class="workspace" hidden>
+        <div class="section-heading">
+          <div><span class="eyebrow">LOCAL ADJUSTMENTS</span></div>
+          <div class="mask-heading-actions">
+            <button id="delete-mask" class="text-button" disabled>Delete</button>
+            <button id="clear-masks" class="text-button">Clear</button>
+          </div>
+        </div>
+        <div class="mask-toolbar">
+          <div class="mask-types" aria-label="Mask type">
+            <button class="on" data-mask-type="radial">Radial</button>
+            <button data-mask-type="linear">Linear</button>
+          </div>
+          <span class="mask-help">Drag on the image to create a mask</span>
+        </div>
+        <div id="mask-list" class="mask-list" aria-label="Masks"></div>
+        <div id="mask-controls" class="mask-controls"></div>
       </section>
     </div>
   </div>
