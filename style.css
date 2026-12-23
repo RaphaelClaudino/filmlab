@@ -863,8 +863,11 @@ canvas#c {
    that need to avoid the home indicator. */
 @media (display-mode: standalone) {
   #app {
-    padding-top: 0;
-    padding-bottom: 0;
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: auto;
+    min-height: 0;
   }
 
   header {
@@ -872,7 +875,7 @@ canvas#c {
   }
 
   #panel {
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-bottom: 0;
   }
 
   #toast {
@@ -1006,5 +1009,13 @@ header {
 }
 
 html.standalone #panel {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: 0;
+}
+
+html.standalone #app {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: auto;
+  min-height: 0;
 }
